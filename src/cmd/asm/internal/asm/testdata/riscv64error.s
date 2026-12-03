@@ -455,4 +455,15 @@ TEXT errors(SB),$0
 	VRORVX X10, V2, V4, V3			// ERROR "invalid vector mask register"
 	VRORVI $16, V2, V4, V3			// ERROR "invalid vector mask register"
 
+	//
+	// "Zfa" Extension for Additional Floating-Point Instructions
+	//
+	// Load-Immediate Instructions
+	FLIS	$(0.1), F1				// ERROR "invalid floating point immediate"
+	FLID	$(0.1), F1				// ERROR "invalid floating point immediate"
+	FLIS	$(-2.0), F1				// ERROR "invalid floating point immediate"
+	FLID	$(-2.0), F1				// ERROR "invalid floating point immediate"
+	FLIS	$(1e10), F1				// ERROR "invalid floating point immediate"
+	FLID	$(1e10), F1				// ERROR "invalid floating point immediate"
+
 	RET
