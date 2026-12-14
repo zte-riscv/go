@@ -207,13 +207,10 @@ func progedit(ctxt *obj.Link, p *obj.Prog, newprog obj.ProgAlloc) {
 				p.From.Reg = REG_ZERO
 				break
 			}
+			// On rva23u64 and later, leave constants in the Zfa
+			// load-immediate table for FLIS in instructionsForMOV.
 			if buildcfg.GORISCV64 >= 23 && p.To.Type == obj.TYPE_REG {
-				if math.IsNaN(float64(f32)) {
-					p.As = AFLIS
-					break
-				}
-				if _, ok := fimmMappingS[float64(f32)]; ok {
-					p.As = AFLIS
+				if _, ok := flisMapping[f32]; ok {
 					break
 				}
 			}
@@ -231,13 +228,10 @@ func progedit(ctxt *obj.Link, p *obj.Prog, newprog obj.ProgAlloc) {
 				p.From.Reg = REG_ZERO
 				break
 			}
+			// On rva23u64 and later, leave constants in the Zfa
+			// load-immediate table for FLID in instructionsForMOV.
 			if buildcfg.GORISCV64 >= 23 && p.To.Type == obj.TYPE_REG {
-				if math.IsNaN(f64) {
-					p.As = AFLID
-					break
-				}
-				if _, ok := fimmMappingD[f64]; ok {
-					p.As = AFLID
+				if _, ok := flidMapping[f64]; ok {
 					break
 				}
 			}
@@ -2813,27 +2807,27 @@ var instructions = [ALAST & obj.AMask]instructionData{
 	// 21.7: Double-Precision Floating-Point Classify Instruction
 	AFCLASSD & obj.AMask: {enc: rFIEncoding},
 
-	// 24: "Zfa" Extension for Additional Floating-Point Instructions
-	// 24.1: Load-Immediate Instructions
+	// 26: "Zfa" Extension for Additional Floating-Point Instructions
+	// 26.1: Load-Immediate Instructions
 	AFLIS & obj.AMask: {enc: rIFEncoding},
 	AFLID & obj.AMask: {enc: rIFEncoding},
 
-	// 24.2: Minimum and Maximum Instructions
+	// 26.2: Minimum and Maximum Instructions
 	AFMAXMS & obj.AMask: {enc: rFFFEncoding},
 	AFMINMS & obj.AMask: {enc: rFFFEncoding},
 	AFMAXMD & obj.AMask: {enc: rFFFEncoding},
 	AFMINMD & obj.AMask: {enc: rFFFEncoding},
 
-	// 24.3: Round-to-Integer Instructions
+	// 26.3: Round-to-Integer Instructions
 	AFROUNDS & obj.AMask:   {enc: rFFEncoding},
 	AFROUNDNXS & obj.AMask: {enc: rFFEncoding},
 	AFROUNDD & obj.AMask:   {enc: rFFEncoding},
 	AFROUNDNXD & obj.AMask: {enc: rFFEncoding},
 
-	// 24.4: Modular Convert-to-Integer Instruction
+	// 26.4: Modular Convert-to-Integer Instruction
 	AFCVTMODWD & obj.AMask: {enc: rFIEncoding},
 
-	// 24.6: Comparison Instructions
+	// 26.6: Comparison Instructions
 	AFLEQS & obj.AMask: {enc: rFFIEncoding},
 	AFLTQS & obj.AMask: {enc: rFFIEncoding},
 	AFLEQD & obj.AMask: {enc: rFFIEncoding},
@@ -4378,6 +4372,27 @@ func instructionsForMOV(p *obj.Prog) []*instruction {
 			inss = append(inss, insSRLI)
 		}
 
+	case p.From.Type == obj.TYPE_FCONST && p.To.Type == obj.TYPE_REG:
+		// Materialize floating-point constants that progedit left as
+		// TYPE_FCONST with FLIS/FLID. The immediate index goes in rs2, so it
+		// is set here rather than in the AFLIS/AFLID case of
+		// instructionsForProg, which sees the original p.As (AMOVF/AMOVD).
+		f64 := p.From.Val.(float64)
+		switch p.As {
+		case AMOVF:
+			if idx, ok := flisMapping[float32(f64)]; ok {
+				ins.as, ins.rs2 = AFLIS, REG_ZERO+idx
+				return inss
+			}
+		case AMOVD:
+			if idx, ok := flidMapping[f64]; ok {
+				ins.as, ins.rs2 = AFLID, REG_ZERO+idx
+				return inss
+			}
+		}
+		p.Ctxt.Diag("%v: unsupported floating-point constant load", p)
+		return nil
+
 	case p.From.Type == obj.TYPE_CONST && p.To.Type != obj.TYPE_REG:
 		p.Ctxt.Diag("%v: constant load must target register", p)
 		return nil
@@ -4601,9 +4616,15 @@ func instructionsForRotate(p *obj.Prog, ins *instruction) []*instruction {
 	}
 }
 
-var fimmMappingS = map[float64]uint32{
+// flisMapping maps a single-precision (float32) immediate to its FLI
+// (load-immediate) encoding for the Zfa extension. The FLI instruction
+// materializes a 32-bit float immediate, so the lookup key is float32, not
+// float64: converting the operand to float64 before the check would change
+// the value (e.g. 1.0000000000000002 rounds to 1.0 as float32), making the
+// mapping in progedit inconsistent with the one used by the encoder.
+var flisMapping = map[float32]uint32{
 	-1.0:                   0,
-	1.1754943508222875e-38: 1, // min positive normal float32
+	1.1754943508222875e-38: 1,
 	1.52587890625e-05:      2,
 	3.0517578125e-05:       3,
 	0.00390625:             4,
@@ -4632,12 +4653,17 @@ var fimmMappingS = map[float64]uint32{
 	256.0:                  27,
 	32768.0:                28,
 	65536.0:                29,
-	math.Inf(1):            30,
+	float32(math.Inf(1)):   30,
 }
 
-var fimmMappingD = map[float64]uint32{
+// flidMapping is the double-precision (float64) counterpart of flisMapping,
+// used for the FLID (load-immediate double) instruction. Its tables are the
+// same as flisMapping except for entry 1, the minimum positive normal value,
+// which is the double-precision one (2^-1022) rather than single-precision
+// (2^-126). See RISC-V Zfa spec, section on fli.d.
+var flidMapping = map[float64]uint32{
 	-1.0:                    0,
-	2.2250738585072014e-308: 1, // min positive normal float64
+	2.2250738585072014e-308: 1,
 	1.52587890625e-05:       2,
 	3.0517578125e-05:        3,
 	0.00390625:              4,
@@ -4850,25 +4876,31 @@ func instructionsForProg(p *obj.Prog, compress bool) []*instruction {
 		ins.rs2 = obj.REG_NONE
 
 	case AFLIS, AFLID:
-		fimm := p.From.Val.(float64)
+		// FLIS materializes a single-precision immediate, so the lookup key is
+		// float32; FLID uses the double-precision value directly. Splitting the
+		// maps keeps the key domain the same as the one used by progedit.
 		var index uint32
-		var mapping map[float64]uint32
-		if ins.as == AFLIS {
-			mapping = fimmMappingS
+		if p.As == AFLIS {
+			f32 := float32(p.From.Val.(float64))
+			if idx, ok := flisMapping[f32]; ok {
+				index = idx
+			} else {
+				p.Ctxt.Diag("%v: invalid floating point immediate", p)
+				return nil
+			}
 		} else {
-			mapping = fimmMappingD
+			f64 := p.From.Val.(float64)
+			if idx, ok := flidMapping[f64]; ok {
+				index = idx
+			} else {
+				p.Ctxt.Diag("%v: invalid floating point immediate", p)
+				return nil
+			}
 		}
-
-		// NaN is special as it can't be used in comparison.
-		if math.IsNaN(fimm) {
-			index = 31
-		} else if idx, ok := mapping[fimm]; ok {
-			index = idx
-		} else {
-			p.Ctxt.Diag("%v: unknown floating point immediate", fimm)
-			return nil
-		}
+		// FLI is encoded like FMV.W.X, so the 5-bit immediate index lives in
+		// the rs2 field.
 		ins.rs2 = REG_ZERO + index
+
 	case AFENCE:
 		ins.rd, ins.rs1, ins.rs2 = REG_ZERO, REG_ZERO, obj.REG_NONE
 		ins.imm = 0x0ff
@@ -4881,6 +4913,16 @@ func instructionsForProg(p *obj.Prog, compress bool) []*instruction {
 		// Set the default rounding mode in funct3 to round to zero.
 		if p.Scond&rmSuffixBit == 0 {
 			ins.funct3 = uint32(RM_RTZ)
+		} else {
+			ins.funct3 = uint32(p.Scond &^ rmSuffixBit)
+		}
+
+	case AFROUNDS, AFROUNDNXS, AFROUNDD, AFROUNDNXD:
+		// Zfa fround/froundnx take an explicit rounding mode in the rm field
+		// (bits 14:12). Default to round-to-nearest-even (RNE) when no
+		// rounding-mode suffix is given.
+		if p.Scond&rmSuffixBit == 0 {
+			ins.funct3 = uint32(RM_RNE)
 		} else {
 			ins.funct3 = uint32(p.Scond &^ rmSuffixBit)
 		}
@@ -5562,7 +5604,8 @@ func isUnsafePoint(p *obj.Prog) bool {
 
 func ParseSuffix(prog *obj.Prog, cond string) (err error) {
 	switch prog.As {
-	case AFCVTWS, AFCVTLS, AFCVTWUS, AFCVTLUS, AFCVTWD, AFCVTLD, AFCVTWUD, AFCVTLUD:
+	case AFCVTWS, AFCVTLS, AFCVTWUS, AFCVTLUS, AFCVTWD, AFCVTLD, AFCVTWUD, AFCVTLUD,
+		AFROUNDS, AFROUNDNXS, AFROUNDD, AFROUNDNXD:
 		prog.Scond, err = rmSuffixEncode(strings.TrimPrefix(cond, "."))
 	}
 	return
