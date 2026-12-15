@@ -796,6 +796,20 @@
 	&& disjoint(p5, t5.Size(), p4, t4.Size())
 	=> x
 
+// Load from a region just copied by Move can read directly from the source.
+//
+// The result must not end up less aligned than before: the destination of
+// the copy is aligned like the copied type {t}, but the source pointer can
+// be typed less strictly (it is only as aligned as its own type), so a load
+// forwarded to it may end up misaligned. Forward the load only if the
+// target accepts unaligned loads, or if {t} is at least as aligned as the
+// load and the offset is a multiple of the load's alignment.
+(Load <t1> op:(OffPtr [o1] p1) move:(Move [n] {t} p2 src mem))
+	&& o1 >= 0 && o1+t1.Size() <= n && isSamePtr(p1, p2)
+	&& !isVolatile(src)
+	&& (config.unalignedOK || (t.Alignment() >= t1.Alignment() && o1%t1.Alignment() == 0))
+	=> @move.Block (Load <t1> (OffPtr <op.Type> [o1] src) mem)
+
 // Pass constants through math.Float{32,64}bits and math.Float{32,64}frombits
 (Load <t1> p1 (Store {t2} p2 (Const64  [x]) _)) && isSamePtr(p1,p2) && t2.Size() == 8 && is64BitFloat(t1) && !math.IsNaN(math.Float64frombits(uint64(x))) => (Const64F [math.Float64frombits(uint64(x))])
 (Load <t1> p1 (Store {t2} p2 (Const32  [x]) _)) && isSamePtr(p1,p2) && t2.Size() == 4 && is32BitFloat(t1) && !math.IsNaN(float64(math.Float32frombits(uint32(x)))) => (Const32F [math.Float32frombits(uint32(x))])
