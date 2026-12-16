@@ -6,9 +6,19 @@ import (
 	"internal/testenv"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+// errorLikelyReturnAndMorestack returns the assembly patterns expected for
+// a function epilogue and a call to runtime.morestack_noctxt.
+func errorLikelyReturnAndMorestack() (ret, morestack string) {
+	if runtime.GOARCH == "riscv64" {
+		return "JALR\tX0, X1", "JAL\tX5, runtime.morestack_noctxt(SB)"
+	}
+	return "RET", "CALL\truntime.morestack_noctxt(SB)"
+}
 
 func errorLikelyAssemblyDump(t *testing.T, code string) []byte {
 	testenv.MustHaveGoBuild(t)
@@ -52,22 +62,23 @@ func errorLikelyCheckOrder(t *testing.T, s string, order []string) {
 
 func TestErrorLikelyIfCondErrorNil(t *testing.T) {
 	t.Parallel()
+	ret, morestack := errorLikelyReturnAndMorestack()
 	expectOrder := []string{
 		"main.main STEXT",
 		`go:string."likely1`,
 		`go:string."likely2`,
-		"RET",
+		ret,
 		`go:string."unlikely2`,
 		`go:string."unlikely1`,
-		"CALL\truntime.morestack_noctxt(SB)",
+		morestack,
 	}
 
 	src := `
  	  package main
- 	 
+
  	  func Foo1() error
  	  func Foo2() error
- 	 
+
  	  func main() {
  	  	err := Foo1()
  	  	if err != nil {
@@ -90,21 +101,22 @@ func TestErrorLikelyIfCondErrorNil(t *testing.T) {
 
 func TestErrorLikelyIfBodyReturnError(t *testing.T) {
 	t.Parallel()
+	ret, morestack := errorLikelyReturnAndMorestack()
 	expectOrder := []string{
 		"main.Foo STEXT",
 		`go:string."likely1`,
 		`go:string."likely2`,
-		"RET",
+		ret,
 		`go:string."unlikely2`,
 		`go:string."unlikely1`,
-		"CALL\truntime.morestack_noctxt(SB)",
+		morestack,
 	}
 
 	src := `
  	  package main
- 	 
+
  	  type err struct{}
- 	 
+
  	  func (e err) Error() string {
  	  	return "Error"
  	  }
